@@ -36,6 +36,7 @@ jobs:
           toolchain: stable
 
       - name: Require the tag to match Cargo.toml
+        id: version
         run: |
           version="$(cargo metadata --no-deps --format-version 1 --locked \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
@@ -43,15 +44,31 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME, Cargo.toml says $version"
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # A version already on crates.io (the first one was published by hand)
+      # is not uploaded again; the run still checks it.
+      - name: Is this version on crates.io already?
+        id: existing
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' -A 'egui-rflow-release (github.com/onyks-os/egui-rflow)' \
+            "https://crates.io/api/v1/crates/egui-rflow/$VERSION")"
+          if [ "$code" = 200 ]; then
+            echo "::notice::egui-rflow $VERSION is on crates.io already; not uploading."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - run: cargo test --locked
 
       - name: Authenticate with Trusted Publishing
         id: auth
-        if: ${{ vars.CRATES_IO_TRUSTED_PUBLISHING == 'true' }}
+        if: ${{ vars.CRATES_IO_TRUSTED_PUBLISHING == 'true' && steps.existing.outputs.published != 'true' }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
       - name: cargo publish
+        if: ${{ steps.existing.outputs.published != 'true' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked
