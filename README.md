@@ -1,6 +1,8 @@
 # egui-rflow
 
 [![CI](https://github.com/onyks-os/egui-rflow/actions/workflows/ci.yml/badge.svg)](https://github.com/onyks-os/egui-rflow/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/egui-rflow.svg)](https://crates.io/crates/egui-rflow)
+[![docs.rs](https://img.shields.io/docsrs/egui-rflow)](https://docs.rs/egui-rflow)
 
 A canvas for node graphs in [egui](https://github.com/emilk/egui), built on
 `egui::Scene`. It depends only on egui.
@@ -26,12 +28,11 @@ land on what the user sees.
 
 ```toml
 [dependencies]
-egui-rflow = { git = "https://github.com/onyks-os/egui-rflow" }
+egui-rflow = "0.1"
 ```
 
-It is not on crates.io yet. The example in the crate's documentation
-(`cargo doc --open`) shows the whole loop: places in, `Motion`, drawn
-rectangles out.
+The example in the [documentation](https://docs.rs/egui-rflow) shows the
+whole loop: places in, `Motion`, drawn rectangles out.
 
 | egui-rflow | egui | Rust |
 | :--- | :--- | :--- |

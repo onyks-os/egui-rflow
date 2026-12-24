@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
 ### Added
 
 - `Canvas`: a pan-and-zoom canvas on `egui::Scene`, with a toolbar (zoom out,
@@ -18,3 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The code comes from the desktop app of
 [OpSecMap](https://github.com/onyks-os/OpSecMap), relicensed under MIT.
+
+[Unreleased]: https://github.com/onyks-os/egui-rflow/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/onyks-os/egui-rflow/releases/tag/v0.1.0
