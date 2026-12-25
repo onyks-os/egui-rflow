@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+### Added
+
+- `Canvas::show_rect` and `shown`: glide to show a rectangle, such as a
+  search result, at the same zoom if it fits, zoomed out if not.
+- The keys `-`, `+` (or `=`) and `0` zoom out, zoom in and go back to 100 %,
+  unless a text field has the keyboard; the toolbar's tooltips name them.
+  `Canvas::with_keys(false)` turns them off.
+- `curve` and `edge`: a curved edge with an arrowhead between two nodes,
+  dashed when it goes back up.
+
+### Changed
+
+- Zooming twice in a row during a glide now zooms from where the glide is
+  going, not from where it is.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added
@@ -21,5 +38,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The code comes from the desktop app of
 [OpSecMap](https://github.com/onyks-os/OpSecMap), relicensed under MIT.
 
-[Unreleased]: https://github.com/onyks-os/egui-rflow/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/onyks-os/egui-rflow/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/onyks-os/egui-rflow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/onyks-os/egui-rflow/releases/tag/v0.1.0
