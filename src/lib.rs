@@ -9,14 +9,19 @@
 //! What it adds to `Scene`:
 //!
 //! * a toolbar to zoom out, zoom in, go back to 100 % and fit the content,
-//!   reachable with Tab like any other button;
+//!   reachable with Tab like any other button, and the keys `-`, `+` and `0`
+//!   for its first three buttons, unless a text field has the keyboard;
+//! * [`Canvas::show_rect`], which glides to a node, for example a search
+//!   result;
 //! * view changes that glide instead of jumping, unless the user turned
 //!   animations off (`Style::animation_time` set to zero);
 //! * a dotted background that moves with the content, so panning is visible
 //!   even over empty space;
 //! * fitting the content when asked, never zooming in past 100 % to do so;
 //! * [`Motion`], which makes nodes glide to their new place when the layout
-//!   changes, and fade in when they are new.
+//!   changes, and fade in when they are new;
+//! * [`edge`], which draws a curved edge with an arrowhead from one node to
+//!   another, dashed when it goes back up.
 //!
 //! Inside, the content is drawn in *scene units*: one unit is one point at
 //! 100 % zoom. Dragging the background pans; Ctrl with the scroll wheel, or a
@@ -71,7 +76,10 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use egui::{vec2, Align, Layout, Pos2, Rangef, Rect, Response, Shape, Ui, Vec2};
+use egui::{
+    epaint::CubicBezierShape, vec2, Align, Color32, Key, Layout, Painter, Pos2, Rangef, Rect,
+    Response, Shape, Stroke, Ui, Vec2,
+};
 
 /// How far the view zooms out and in.
 pub const ZOOM: Rangef = Rangef { min: 0.2, max: 2.5 };
@@ -106,6 +114,8 @@ pub struct Canvas {
     glide: Option<Glide>,
     /// Fit the content in the next frame, at once.
     fit_next: bool,
+    /// Whether `-`, `+` and `0` zoom.
+    keys: bool,
 }
 
 impl Default for Canvas {
@@ -116,6 +126,7 @@ impl Default for Canvas {
             content: Rect::NOTHING,
             glide: None,
             fit_next: true,
+            keys: true,
         }
     }
 }
@@ -140,6 +151,18 @@ pub fn zoomed(view: Rect, screen: Rect, zoom: f32) -> Rect {
     Rect::from_center_size(view.center(), screen.size() / ZOOM.clamp(zoom))
 }
 
+/// The view that shows `rect` at the center of `screen`: `view` moved, or
+/// zoomed out too if `rect` does not fit in it with a margin.
+#[must_use]
+pub fn shown(view: Rect, rect: Rect, screen: Rect) -> Rect {
+    let moved = view.translate(rect.center() - view.center());
+    if moved.contains_rect(rect.expand(MARGIN)) {
+        moved
+    } else {
+        fitted(rect, screen)
+    }
+}
+
 /// Eases a glide out: fast at first, slow at the end. `t` goes from 0 to 1.
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -150,6 +173,22 @@ fn lerp(from: Rect, to: Rect, t: f32) -> Rect {
 }
 
 impl Canvas {
+    /// Turns the zoom keys `-`, `+` and `0` on or off; they are on by
+    /// default. Turn them off if the app uses those keys for something else.
+    #[must_use]
+    pub fn with_keys(mut self, on: bool) -> Self {
+        self.keys = on;
+        self
+    }
+
+    /// Glides to show `rect`, in scene units, at the center of the screen:
+    /// at the same zoom if it fits there with a margin, or zoomed out until
+    /// it does.
+    pub fn show_rect(&mut self, ui: &Ui, rect: Rect) {
+        let to = shown(self.target(), rect, self.screen);
+        self.go_to(ui, to);
+    }
+
     /// Fits the content in the next frame, without gliding: for a map that
     /// was just opened.
     pub fn fit_at_once(&mut self) {
@@ -219,29 +258,66 @@ impl Canvas {
         }
     }
 
+    /// The zoom key pressed this frame, if the keys are on and no text
+    /// field has the keyboard: -1 out, 0 back to 100 %, 1 in.
+    fn zoom_key(&self, ui: &Ui) -> Option<i8> {
+        if !self.keys || ui.ctx().text_edit_focused() {
+            return None;
+        }
+        let none = egui::Modifiers::NONE;
+        ui.input_mut(|input| {
+            if input.consume_key(none, Key::Minus) {
+                Some(-1)
+            } else if input.consume_key(none, Key::Num0) {
+                Some(0)
+            } else if input.consume_key(none, Key::Plus) || input.consume_key(none, Key::Equals) {
+                Some(1)
+            } else {
+                None
+            }
+        })
+    }
+
     fn toolbar(&mut self, ui: &mut Ui) {
+        let key = self.zoom_key(ui);
+        let hint = |text: &str, key: &str| {
+            if self.keys {
+                format!("{text} ({key})")
+            } else {
+                text.to_string()
+            }
+        };
+        let (out_hint, reset_hint, in_hint) = (
+            hint("Zoom out", "-"),
+            hint("Back to 100 %", "0"),
+            hint("Zoom in", "+"),
+        );
         ui.horizontal(|ui| {
             let zoom = self.zoom();
+            let (can_out, can_in) = (zoom > ZOOM.min + 1e-3, zoom < ZOOM.max - 1e-3);
             if ui
-                .add_enabled(zoom > ZOOM.min + 1e-3, egui::Button::new("−"))
-                .on_hover_text("Zoom out")
+                .add_enabled(can_out, egui::Button::new("−"))
+                .on_hover_text(out_hint)
                 .clicked()
+                || (key == Some(-1) && can_out)
             {
-                self.go_to(ui, zoomed(self.view, self.screen, zoom / STEP));
+                self.go_to(ui, zoomed(self.target(), self.screen, zoom / STEP));
             }
             if ui
                 .button(format!("{:.0} %", zoom * 100.0))
-                .on_hover_text("Back to 100 %")
+                .on_hover_text(reset_hint)
                 .clicked()
+                || key == Some(0)
             {
-                self.go_to(ui, zoomed(self.view, self.screen, 1.0));
+                self.go_to(ui, zoomed(self.target(), self.screen, 1.0));
             }
             if ui
-                .add_enabled(zoom < ZOOM.max - 1e-3, egui::Button::new("+"))
-                .on_hover_text("Zoom in")
+                .add_enabled(can_in, egui::Button::new("+"))
+                .on_hover_text(in_hint)
                 .clicked()
+                || (key == Some(1) && can_in)
             {
-                self.go_to(ui, zoomed(self.view, self.screen, zoom * STEP));
+                self.go_to(ui, zoomed(self.target(), self.screen, zoom * STEP));
             }
             if ui
                 .button("⛶ Fit")
@@ -293,6 +369,47 @@ impl Canvas {
         }
         (shown.response, shown.inner)
     }
+}
+
+/// The four points of the curve from `from` to `to`: from the bottom of
+/// `from` to the top of `to`, or, with `back` for an edge that goes back up
+/// such as one that closes a cycle, from the top of `from` to the bottom of
+/// `to`.
+#[must_use]
+pub fn curve(from: Rect, to: Rect, back: bool) -> [Pos2; 4] {
+    let (start, end) = if back {
+        (from.center_top(), to.center_bottom())
+    } else {
+        (from.center_bottom(), to.center_top())
+    };
+    let bend = vec2(0.0, (end.y - start.y) / 2.0);
+    [start, start + bend, end - bend, end]
+}
+
+/// Draws the edge from `from` to `to` with [`curve`], and an arrowhead at
+/// `to`. An edge that goes `back` up is dashed, so it reads differently
+/// without color.
+pub fn edge(painter: &Painter, from: Rect, to: Rect, back: bool, stroke: Stroke) {
+    let points = curve(from, to, back);
+    let bezier = CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke);
+    if back {
+        painter.extend(Shape::dashed_line(
+            &bezier.flatten(Some(0.5)),
+            stroke,
+            6.0,
+            4.0,
+        ));
+    } else {
+        painter.add(bezier);
+    }
+    // The arrowhead points along the end of the curve: down, or up.
+    let tip = points[3];
+    let behind = if back { 9.0 } else { -9.0 };
+    painter.add(Shape::convex_polygon(
+        vec![tip, tip + vec2(-5.0, behind), tip + vec2(5.0, behind)],
+        stroke.color,
+        Stroke::NONE,
+    ));
 }
 
 /// Paints the dotted background over the part of the scene in view.
@@ -544,6 +661,70 @@ mod tests {
         assert!(!moving);
         assert_eq!(frames["a"].rect, more["a"]);
         assert!((frames["b"].opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn show_rect_moves_to_a_rect_that_fits_and_zooms_out_for_one_that_does_not() {
+        let small = Rect::from_min_size(Pos2::new(2_000.0, 900.0), vec2(100.0, 40.0));
+        let view = shown(SCREEN, small, SCREEN);
+        assert_eq!(view.size(), SCREEN.size(), "same zoom");
+        assert_eq!(view.center(), small.center());
+
+        let large = Rect::from_min_size(Pos2::new(0.0, 0.0), vec2(3_000.0, 100.0));
+        let view = shown(SCREEN, large, SCREEN);
+        assert!(zoom_of(view, SCREEN) < 1.0);
+        assert!(view.contains_rect(large));
+    }
+
+    #[test]
+    fn edges_go_down_and_back_edges_go_up() {
+        let top = Rect::from_min_size(Pos2::new(0.0, 0.0), vec2(100.0, 40.0));
+        let bottom = Rect::from_min_size(Pos2::new(0.0, 100.0), vec2(100.0, 40.0));
+        let [start, _, _, end] = curve(top, bottom, false);
+        assert_eq!((start, end), (top.center_bottom(), bottom.center_top()));
+        let [start, _, _, end] = curve(bottom, top, true);
+        assert_eq!((start, end), (bottom.center_top(), top.center_bottom()));
+    }
+
+    fn press(context: &egui::Context, canvas: &mut Canvas, key: Option<Key>) {
+        let events = key
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .into_iter()
+            .collect();
+        let input = egui::RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            let _ = canvas.show(ui, bounds(vec2(300.0, 200.0)), |_| ());
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn plus_minus_and_zero_zoom_unless_turned_off() {
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut canvas = Canvas::default();
+        press(&context, &mut canvas, None);
+        press(&context, &mut canvas, Some(Key::Plus));
+        assert!((canvas.zoom() - STEP).abs() < 1e-3, "{}", canvas.zoom());
+        press(&context, &mut canvas, Some(Key::Num0));
+        assert!((canvas.zoom() - 1.0).abs() < 1e-3);
+        press(&context, &mut canvas, Some(Key::Minus));
+        assert!((canvas.zoom() - 1.0 / STEP).abs() < 1e-3);
+
+        let mut canvas = Canvas::default().with_keys(false);
+        press(&context, &mut canvas, None);
+        press(&context, &mut canvas, Some(Key::Plus));
+        assert!((canvas.zoom() - 1.0).abs() < 1e-3);
     }
 
     #[test]
