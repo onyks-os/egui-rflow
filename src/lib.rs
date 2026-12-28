@@ -21,7 +21,9 @@
 //! * [`Motion`], which makes nodes glide to their new place when the layout
 //!   changes, and fade in when they are new;
 //! * [`edge`], which draws a curved edge with an arrowhead from one node to
-//!   another, dashed when it goes back up.
+//!   another, dashed when it goes back up;
+//! * [`text`] and [`wrapped_text`], which draw text that stays sharp at every
+//!   zoom.
 //!
 //! Inside, the content is drawn in *scene units*: one unit is one point at
 //! 100 % zoom. Dragging the background pans; Ctrl with the scroll wheel, or a
@@ -62,7 +64,15 @@
 //!                 let mut painter = ui.painter().clone();
 //!                 painter.multiply_opacity(node.opacity);
 //!                 painter.rect_filled(node.rect, 6.0, ui.visuals().widgets.inactive.bg_fill);
-//!                 let _ = name; // draw a label, sense clicks on node.rect…
+//!                 egui_rflow::text(
+//!                     &painter,
+//!                     node.rect.center(),
+//!                     egui::Align2::CENTER_CENTER,
+//!                     name,
+//!                     egui::FontId::proportional(13.0),
+//!                     ui.visuals().text_color(),
+//!                 );
+//!                 // Sense clicks on node.rect…
 //!             }
 //!         });
 //!     }
@@ -77,8 +87,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use egui::{
-    epaint::CubicBezierShape, vec2, Align, Color32, Key, Layout, Painter, Pos2, Rangef, Rect,
-    Response, Shape, Stroke, Ui, Vec2,
+    emath::TSTransform,
+    epaint::{CubicBezierShape, TextShape},
+    text::LayoutJob,
+    vec2, Align, Align2, Color32, FontId, Key, Layout, Painter, Pos2, Rangef, Rect, Response,
+    Shape, Stroke, Ui, Vec2,
 };
 
 /// How far the view zooms out and in.
@@ -412,6 +425,72 @@ pub fn edge(painter: &Painter, from: Rect, to: Rect, back: bool, stroke: Stroke)
     ));
 }
 
+/// Draws `text` at `pos`, in scene units, sharp at every zoom, and returns
+/// the rectangle it covers. The arguments are those of [`Painter::text`].
+///
+/// egui draws a scene's letters for 100 % zoom and then stretches or shrinks
+/// their picture, which blurs them. This draws them at the size they have on
+/// the screen. Outside a scene it looks like [`Painter::text`].
+pub fn text(
+    painter: &Painter,
+    pos: Pos2,
+    anchor: Align2,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    wrapped_text(painter, pos, anchor, text, font, color, f32::INFINITY, 1)
+}
+
+/// Like [`text`], on at most `rows` rows of `width` scene units each. Text
+/// that does not fit ends with "…".
+///
+/// The rows break at the same words at every zoom.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of `Painter::text`, and the space to fill"
+)]
+pub fn wrapped_text(
+    painter: &Painter,
+    pos: Pos2,
+    anchor: Align2,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+    width: f32,
+    rows: usize,
+) -> Rect {
+    let zoom = painter
+        .ctx()
+        .layer_transform_to_global(painter.layer_id())
+        .map_or(1.0, |to_global| to_global.scaling);
+    let mut text = text.into();
+    if width.is_finite() {
+        // Break the rows at 100 %: letters are rounded to whole pixels, so
+        // breaking them at each zoom would make words jump between rows.
+        let mut job = LayoutJob::simple(text, font.clone(), color, width);
+        job.wrap.max_rows = rows;
+        job.wrap.break_anywhere = rows == 1;
+        let broken: Vec<String> = painter
+            .layout_job(job)
+            .rows
+            .iter()
+            .map(|row| row.text().trim_end().to_string())
+            .collect();
+        text = broken.join("\n");
+    }
+    let font = FontId::new(font.size * zoom, font.family);
+    let mut job = LayoutJob::simple(text, font, color, f32::INFINITY);
+    job.halign = anchor.x();
+    let mut shape = TextShape::new(Pos2::ZERO, painter.layout_job(job), color);
+    // The scene will scale it by `zoom`, back to the size it was drawn at.
+    shape.transform(TSTransform::from_scaling(1.0 / zoom));
+    let rect = anchor.anchor_size(pos, shape.galley.size());
+    shape.pos = rect.min - shape.galley.rect.min.to_vec2();
+    painter.add(shape);
+    rect
+}
+
 /// Paints the dotted background over the part of the scene in view.
 fn dots(ui: &Ui) {
     let visible = ui.clip_rect();
@@ -725,6 +804,131 @@ mod tests {
         press(&context, &mut canvas, None);
         press(&context, &mut canvas, Some(Key::Plus));
         assert!((canvas.zoom() - 1.0).abs() < 1e-3);
+    }
+
+    /// Draws on a canvas at `zoom` and returns the text shapes on the screen.
+    fn drawn_at(zoom: f32, draw: impl Fn(&Painter)) -> Vec<TextShape> {
+        let context = egui::Context::default();
+        let mut canvas = Canvas {
+            view: Rect::from_min_size(Pos2::ZERO, SCREEN.size()),
+            screen: SCREEN,
+            fit_next: false,
+            ..Canvas::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(SCREEN),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| {
+                canvas.view = zoomed(canvas.view, canvas.screen, zoom);
+                let _ = canvas.show(ui, bounds(vec2(300.0, 200.0)), |ui| draw(ui.painter()));
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                Shape::Text(text) if text.galley.text().starts_with("Sign") => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many screen pixels each pixel of the letters' picture covers:
+    /// 1 when the text is sharp.
+    fn stretch(shape: &TextShape) -> f32 {
+        let mesh = &shape.galley.rows[0].visuals.mesh;
+        let (first, last) = (mesh.vertices[0], mesh.vertices[3]);
+        (last.pos.y - first.pos.y) / (last.uv.y - first.uv.y)
+    }
+
+    const FONT: FontId = FontId::proportional(11.0);
+    const LONG: &str = "Sign in with password and SMS code";
+
+    #[test]
+    fn text_is_sharp_at_every_zoom() {
+        for zoom in [0.4, 0.88, 1.0, 1.25, 2.5] {
+            let shapes = drawn_at(zoom, |painter| {
+                text(
+                    painter,
+                    Pos2::new(50.0, 50.0),
+                    Align2::CENTER_CENTER,
+                    LONG,
+                    FONT,
+                    Color32::RED,
+                );
+            });
+            assert_eq!(shapes.len(), 1);
+            let stretch = stretch(&shapes[0]);
+            assert!((stretch - 1.0).abs() < 0.01, "{zoom}: {stretch}");
+        }
+        // What egui does by itself, so the check above means something.
+        let shapes = drawn_at(2.0, |painter| {
+            painter.text(
+                Pos2::new(50.0, 50.0),
+                Align2::CENTER_CENTER,
+                LONG,
+                FONT,
+                Color32::RED,
+            );
+        });
+        assert!((stretch(&shapes[0]) - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_covers_the_same_place_at_every_zoom() {
+        let center = Pos2::new(50.0, 50.0);
+        for zoom in [0.4, 1.0, 2.5] {
+            drawn_at(zoom, |painter| {
+                let rect = text(
+                    painter,
+                    center,
+                    Align2::CENTER_CENTER,
+                    LONG,
+                    FONT,
+                    Color32::RED,
+                );
+                assert!((rect.center() - center).length() < 0.01);
+                let one = painter.layout_no_wrap(LONG.to_string(), FONT, Color32::RED);
+                let ratio = rect.width() / one.size().x;
+                assert!((ratio - 1.0).abs() < 0.1, "{zoom}: {ratio}");
+            });
+        }
+    }
+
+    #[test]
+    fn wrapped_text_breaks_at_the_same_words_at_every_zoom() {
+        let rows = |zoom: f32, width: f32, rows: usize| {
+            let shapes = drawn_at(zoom, |painter| {
+                wrapped_text(
+                    painter,
+                    Pos2::new(90.0, 50.0),
+                    Align2::CENTER_CENTER,
+                    LONG,
+                    FONT,
+                    Color32::RED,
+                    width,
+                    rows,
+                );
+            });
+            let rows: Vec<String> = shapes[0].galley.rows.iter().map(|r| r.text()).collect();
+            rows
+        };
+        for zoom in [0.3, 0.88, 1.0, 1.7, 2.5] {
+            assert_eq!(
+                rows(zoom, 130.0, 2),
+                ["Sign in with password and", "SMS code"]
+            );
+            let cut = rows(zoom, 60.0, 1);
+            assert_eq!(cut.len(), 1);
+            assert!(
+                cut[0].starts_with("Sign") && cut[0].ends_with('…'),
+                "{cut:?}"
+            );
+        }
     }
 
     #[test]

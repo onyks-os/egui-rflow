@@ -20,6 +20,8 @@ A canvas for node graphs in [egui](https://github.com/emilk/egui), built on
   it does not fit; use it for search results.
 - **Edges**: `edge` draws a curved edge with an arrowhead between two nodes,
   dashed when it goes back up.
+- **Sharp text**: `text` and `wrapped_text` draw letters at their real size on
+  the screen, so they are not blurred when zoomed.
 - **Respects the user**: with egui's animations off
   (`Style::animation_time` at zero), everything moves at once.
 - **Dotted background** that moves with the content, so panning is visible
@@ -33,7 +35,7 @@ land on what the user sees.
 
 ```toml
 [dependencies]
-egui-rflow = "0.2"
+egui-rflow = "0.3"
 ```
 
 The example in the [documentation](https://docs.rs/egui-rflow) shows the
@@ -41,11 +43,11 @@ whole loop: places in, `Motion`, drawn rectangles out.
 
 | egui-rflow | egui | Rust |
 | :--- | :--- | :--- |
-| 0.1, 0.2 | 0.38 | 1.95 or later |
+| 0.1 to 0.3 | 0.38 | 1.95 or later |
 
 ## Status
 
-Version 0.2, used by the desktop app of
+Version 0.3, used by the desktop app of
 [OpSecMap](https://github.com/onyks-os/OpSecMap). The API may change before
 1.0; every change is in the [changelog](CHANGELOG.md).
 
