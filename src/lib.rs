@@ -399,24 +399,64 @@ pub fn curve(from: Rect, to: Rect, back: bool) -> [Pos2; 4] {
     [start, start + bend, end - bend, end]
 }
 
+/// The curves of an edge that goes around other nodes: from `from`, through
+/// each rectangle of `through` in order, to `to`. It crosses those rectangles
+/// straight up or down, along their middle, and bends only between them; with
+/// `through` empty it is the one [`curve`].
+#[must_use]
+pub fn path(from: Rect, through: &[Rect], to: Rect, back: bool) -> Vec<[Pos2; 4]> {
+    let mut curves = Vec::with_capacity(2 * through.len() + 1);
+    let mut last = from;
+    for &rect in through {
+        let bent = curve(last, rect, back);
+        let (start, end) = if back {
+            (rect.center_bottom(), rect.center_top())
+        } else {
+            (rect.center_top(), rect.center_bottom())
+        };
+        curves.push(bent);
+        curves.push([start, start.lerp(end, 0.25), start.lerp(end, 0.75), end]);
+        last = rect;
+    }
+    curves.push(curve(last, to, back));
+    curves
+}
+
 /// Draws the edge from `from` to `to` with [`curve`], and an arrowhead at
 /// `to`. An edge that goes `back` up is dashed, so it reads differently
 /// without color.
 pub fn edge(painter: &Painter, from: Rect, to: Rect, back: bool, stroke: Stroke) {
-    let points = curve(from, to, back);
-    let bezier = CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke);
+    edge_through(painter, from, &[], to, back, stroke);
+}
+
+/// Like [`edge`], along the [`path`] through the rectangles of `through`:
+/// places the layout keeps free, so the edge does not run behind a node it
+/// has nothing to do with.
+pub fn edge_through(
+    painter: &Painter,
+    from: Rect,
+    through: &[Rect],
+    to: Rect,
+    back: bool,
+    stroke: Stroke,
+) {
+    let curves = path(from, through, to, back);
+    let tip = curves.last().map_or(to.center_top(), |curve| curve[3]);
+    // One line, so that dashes run on and the joints of a see-through color
+    // do not show.
+    let mut points: Vec<Pos2> = Vec::new();
+    for curve in curves {
+        let bezier =
+            CubicBezierShape::from_points_stroke(curve, false, Color32::TRANSPARENT, stroke);
+        points.extend(bezier.flatten(Some(0.05)));
+    }
+    points.dedup();
     if back {
-        painter.extend(Shape::dashed_line(
-            &bezier.flatten(Some(0.5)),
-            stroke,
-            6.0,
-            4.0,
-        ));
+        painter.extend(Shape::dashed_line(&points, stroke, 6.0, 4.0));
     } else {
-        painter.add(bezier);
+        painter.add(Shape::line(points, stroke));
     }
     // The arrowhead points along the end of the curve: down, or up.
-    let tip = points[3];
     let behind = if back { 9.0 } else { -9.0 };
     painter.add(Shape::convex_polygon(
         vec![tip, tip + vec2(-5.0, behind), tip + vec2(5.0, behind)],
@@ -804,6 +844,36 @@ mod tests {
         press(&context, &mut canvas, None);
         press(&context, &mut canvas, Some(Key::Plus));
         assert!((canvas.zoom() - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_path_crosses_each_rectangle_along_its_middle() {
+        let node = |x: f32, y: f32| Rect::from_center_size(Pos2::new(x, y), vec2(100.0, 40.0));
+        let (from, to) = (node(0.0, 0.0), node(0.0, 300.0));
+        let gap = Rect::from_center_size(Pos2::new(120.0, 150.0), vec2(0.0, 40.0));
+        assert_eq!(path(from, &[], to, false), [curve(from, to, false)]);
+        for (curves, first, last) in [
+            (
+                path(from, &[gap], to, false),
+                from.center_bottom(),
+                to.center_top(),
+            ),
+            (
+                path(to, &[gap], from, true),
+                to.center_top(),
+                from.center_bottom(),
+            ),
+        ] {
+            assert_eq!(curves.len(), 3);
+            assert_eq!((curves[0][0], curves[2][3]), (first, last));
+            for pair in curves.windows(2) {
+                assert_eq!(pair[0][3], pair[1][0], "no gap between curves");
+            }
+            assert!(
+                curves[1].iter().all(|p| (p.x - 120.0).abs() < 0.01),
+                "straight inside"
+            );
+        }
     }
 
     /// Draws on a canvas at `zoom` and returns the text shapes on the screen.

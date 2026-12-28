@@ -19,7 +19,7 @@ A canvas for node graphs in [egui](https://github.com/emilk/egui), built on
 - **Go to a node**: `show_rect` glides to any rectangle, zooming out only if
   it does not fit; use it for search results.
 - **Edges**: `edge` draws a curved edge with an arrowhead between two nodes,
-  dashed when it goes back up.
+  dashed when it goes back up; `edge_through` leads it around other nodes.
 - **Sharp text**: `text` and `wrapped_text` draw letters at their real size on
   the screen, so they are not blurred when zoomed.
 - **Respects the user**: with egui's animations off
