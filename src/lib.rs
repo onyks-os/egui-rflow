@@ -17,7 +17,9 @@
 //!   animations off (`Style::animation_time` set to zero);
 //! * a dotted background that moves with the content, so panning is visible
 //!   even over empty space;
-//! * fitting the content when asked, never zooming in past 100 % to do so;
+//! * fitting the content when asked, never zooming in past 100 % to do so, and
+//!   keeping it fitted when the canvas gets another size, unless the user moved
+//!   or zoomed the view;
 //! * [`Motion`], which makes nodes glide to their new place when the layout
 //!   changes, and fade in when they are new;
 //! * [`edge`], which draws a curved edge with an arrowhead from one node to
@@ -223,6 +225,14 @@ impl Canvas {
         self.go_to(ui, fitted(self.content, self.screen));
     }
 
+    /// Whether the view is the one that [`fit`](Self::fit) leads to.
+    fn is_fitted(&self) -> bool {
+        let fit = fitted(self.content, self.screen);
+        let moved = (self.view.center() - fit.center()).length();
+        let zoom = zoom_of(self.view, self.screen) / zoom_of(fit, self.screen);
+        self.glide.is_none() && moved < 0.5 && (zoom - 1.0).abs() < 1e-3
+    }
+
     /// The current zoom; 1.0 is 100 %.
     #[must_use]
     pub fn zoom(&self) -> f32 {
@@ -358,12 +368,17 @@ impl Canvas {
         add_contents: impl FnOnce(&mut Ui) -> R,
     ) -> (Response, R) {
         let grew = content != self.content && self.content.is_positive();
+        let whole = self.is_fitted();
         self.content = content;
         self.toolbar(ui);
+        let before = self.screen.size();
         self.screen = Rect::from_min_size(ui.cursor().min, ui.available_size_before_wrap());
         if self.fit_next && self.screen.is_positive() {
             self.view = fitted(content, self.screen);
             self.fit_next = false;
+        } else if whole && !grew && self.screen.size() != before {
+            // Content shown whole stays so in a space of another size.
+            self.view = fitted(content, self.screen);
         } else if grew && !self.target().contains_rect(content) {
             // New content landed out of view: glide out until it shows.
             self.go_to(ui, fitted(content, self.screen));
@@ -1014,5 +1029,31 @@ mod tests {
         }
         assert!(!canvas.fit_next);
         assert!((canvas.zoom() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn whole_content_fits_a_space_of_another_size_and_a_moved_view_stays() {
+        let context = egui::Context::default();
+        let mut canvas = Canvas::default();
+        let wide = bounds(vec2(2000.0, 400.0));
+        let zoom_at = |canvas: &mut Canvas, width: f32| {
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0))),
+                    ..Default::default()
+                };
+                let mut output = context.run_ui(input, |ui| {
+                    let _ = canvas.show(ui, wide, |_| ());
+                });
+                output.textures_delta.clear();
+            }
+            canvas.zoom()
+        };
+        let narrow = zoom_at(&mut canvas, 600.0);
+        assert!(zoom_at(&mut canvas, 1200.0) > narrow * 1.8, "larger");
+        assert!((zoom_at(&mut canvas, 600.0) - narrow).abs() < 1e-3, "back");
+
+        canvas.view = zoomed(canvas.view, canvas.screen, 1.5);
+        assert!((zoom_at(&mut canvas, 1200.0) - 1.5).abs() < 0.01, "kept");
     }
 }

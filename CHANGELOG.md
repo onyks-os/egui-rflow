@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-28
+
+### Changed
+
+- Content that is fitted in view stays fitted when the canvas gets another
+  size, for example when a side panel closes. A view the user moved or zoomed is
+  left alone.
+
 ## [0.3.1] - 2026-12-28
 
 ### Added
